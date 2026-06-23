@@ -8,8 +8,8 @@ build/
 .eggs/
 
 # Environments
-.env                  # local dev only (cp .env.example .env)
-.envs/.env.prod       # nunca versionar credenciais de produção
+.env
+.envs/.env.prod
 .venv
 venv/
 env/
