@@ -1,0 +1,114 @@
+trigger:
+  branches:
+    include:
+      - main
+      - develop
+      - "feature/*"
+      - "fix/*"
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  PYTHON_VERSION: "3.12"
+  DOCKER_IMAGE: "vitalscare-backend"
+
+stages:
+  - stage: Quality
+    displayName: "Lint & Format"
+    jobs:
+      - job: Lint
+        displayName: "Run Ruff + Black"
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: $(PYTHON_VERSION)
+              addToPath: true
+
+          - script: pip install ruff black
+            displayName: "Install linters"
+
+          - script: ruff check src/ tests/
+            displayName: "Ruff lint"
+
+          - script: black --check src/ tests/
+            displayName: "Black format check"
+
+  - stage: Test
+    displayName: "Unit & Integration Tests"
+    dependsOn: Quality
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: vitalscare_test
+          POSTGRES_USER: vitalscare
+          POSTGRES_PASSWORD: vitalscare
+        ports:
+          - 5432:5432
+    jobs:
+      - job: RunTests
+        displayName: "pytest with coverage"
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: $(PYTHON_VERSION)
+              addToPath: true
+
+          - script: pip install -r requirements.txt
+            displayName: "Install dependencies"
+
+          - script: |
+              cp .env.example .env
+              sed -i 's/DB_HOST=db/DB_HOST=localhost/' .env
+              sed -i 's/DB_NAME=vitalscare/DB_NAME=vitalscare_test/' .env
+            displayName: "Prepare .env for CI"
+
+          - script: |
+              export PYTHONPATH=src
+              pytest tests/unit/ -m unit --no-cov -v
+            displayName: "Unit tests (no DB)"
+            env:
+              SECRET_KEY: "ci-secret-key-not-for-production"
+              DEBUG: "True"
+              DB_HOST: localhost
+              DB_NAME: vitalscare_test
+              DB_USER: vitalscare
+              DB_PASSWORD: vitalscare
+
+          - script: |
+              export PYTHONPATH=src
+              pytest tests/integration/ -m integration -v
+            displayName: "Integration tests (with DB)"
+            env:
+              SECRET_KEY: "ci-secret-key-not-for-production"
+              DEBUG: "True"
+              DB_HOST: localhost
+              DB_NAME: vitalscare_test
+              DB_USER: vitalscare
+              DB_PASSWORD: vitalscare
+              AWS_ACCESS_KEY_ID: test
+              AWS_SECRET_ACCESS_KEY: test
+              AWS_DEFAULT_REGION: us-east-1
+
+          - task: PublishCodeCoverageResults@2
+            inputs:
+              summaryFileLocation: coverage.xml
+            condition: always()
+
+  - stage: Build
+    displayName: "Docker Build"
+    dependsOn: Test
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - job: DockerBuild
+        displayName: "Build & tag image"
+        steps:
+          - task: Docker@2
+            displayName: "Build Docker image"
+            inputs:
+              command: build
+              dockerfile: Dockerfile
+              tags: |
+                $(DOCKER_IMAGE):$(Build.BuildId)
+                $(DOCKER_IMAGE):latest
